@@ -107,7 +107,7 @@ The same patch fixes the shutdown hang at its root, so the kernel is now stopped
 
 ## Vendored dependencies
 
-`xeus`, `xeus-zmq`, `nlohmann/json`, and `doctest` are vendored as checked-in source under `source/projects/kernel/thirdparty`. Four local patches are carried against them -- one is load-bearing (the timed poll that makes clean shutdown possible), the rest are a protocol fix and CMake maintenance. See [patches/README.md](patches/README.md). Refreshing a vendored dependency silently reverts them, so run `make patch-thirdparty` afterwards.
+`xeus`, `xeus-zmq`, `nlohmann/json`, and `doctest` are vendored as checked-in source under `source/projects/kernel/thirdparty`. Four local patches are carried against them -- one is structural (the timed poll that makes clean shutdown possible), the rest are a protocol fix and CMake maintenance. See [patches/README.md](patches/README.md). Refreshing a vendored dependency silently reverts them, so run `make patch-thirdparty` afterwards.
 
 ## Changelog
 

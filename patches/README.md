@@ -69,7 +69,7 @@ added to our build.
 
 ## Why patch 0003 matters
 
-This is the load-bearing one. `poll_channels(-1)` blocks until a message
+This is the structural one. `poll_channels(-1)` blocks until a message
 arrives, so after `stop()` the server loop never re-tests its stop flag, never
 reaches `stop_channels()`, and the destructor then blocks forever joining the
 publisher and heartbeat threads. Embedded in Max, that is a hang on quit
