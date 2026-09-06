@@ -28,7 +28,7 @@ jobs:
             xeus_build_shared_lib: 0
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install micromamba
         uses: mamba-org/setup-micromamba@v2
@@ -82,7 +82,7 @@ jobs:
         os: [ windows-2022, windows-2025 ]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install micromamba
         uses: mamba-org/setup-micromamba@v2
