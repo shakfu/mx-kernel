@@ -4,6 +4,58 @@ All notable changes to mx-kernel are recorded here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version reported to Max and to Jupyter clients lives in `source/projects/kernel/version.h`.
 
+## [0.3.0]
+
+A JavaScript notebook that controls the patch, and a package that installs without a compiler.
+
+### Added
+
+- JavaScript notebook, `patchers/kernel-v8.maxpat` with `javascript/kernel-repl.js`. Cells run in a `[v8]` object and can script the patcher; `%max` cells send messages to Max and `%script` cells send `script` messages to `[thispatcher]`. JavaScript was chosen over a fixed command set, which would need extending for each new use. Requires Max 9.
+
+- In `jupyter console`, Return after a line holding only `%<name>` starts a block, and an empty line runs it. The kernel previously reported all input as complete.
+
+- Tab completion. The kernel sends `code complete <id> <cursor> <text>` and the patch may answer with `matches`; the JavaScript notebook completes variables, object members, attribute names and named objects. In a patch that does not answer, Tab pauses for 300 ms and offers nothing.
+
+- `make run NAME=<name> FILE=<file>` sends a file to a running patch as one cell, with examples in `examples/`.
+
+- `make release` builds a universal (Intel and Apple silicon) package with `package-info.json` and third-party licences.
+
+- `result` with no arguments completes a cell without output.
+
+- `cell <id>` is emitted from the right outlet before each `code execute`, and `cell <id> result|print|dict ...` replies to that cell only. A plain `result` is stamped on arrival, so an answer sent after its cell timed out was delivered as the next cell's output; patches that reply asynchronously should use the new form. Plain `result` is unchanged.
+
+### Changed
+
+- The external has no library dependencies outside macOS and Max, and Homebrew is not needed to build it. ZeroMQ is linked statically, and messages are signed with CommonCrypto instead of OpenSSL. The bundled Homebrew libraries required the build machine's macOS version. Run `make rebuild` once after upgrading.
+
+- `patches/` moved to `source/patches/`.
+
+- Example patches moved from `help/` to `patchers/`. `help/` holds only `.maxhelp` files.
+
+### Removed
+
+- `install` and `make install-kernelspec`. The kernelspec could not launch a kernel, and was written to a directory Jupyter does not search on macOS. Correcting the path would only have added a launcher entry that fails.
+
+### Fixed
+
+- `start` works after a Jupyter client shuts the kernel down. It reported "already running" until `stop` was sent.
+
+- Floats in `result` and `print` keep full precision. They were cut to 6 significant digits, so `1234567.5` arrived as `1.23457e+06`.
+
+- Pressing Tab in `jupyter console` no longer raises `Exception 'metadata'`. The completion reply lacked that required field, and the kernel info reply lacked `status`.
+
+- JupyterLab can attach to a running patch. Jupyter Server ignores external connection files without a `kernel_name`, which was missing.
+
+- Errors, including timeouts, display in `jupyter console`. It prints only an error's `traceback`, which was always empty.
+
+- `dict` results display in `jupyter console`, which shows only `text/plain`; a copy is now included. `application/json` carries the JSON value instead of a string containing it.
+
+- `make connect` shows `print` output sent between cells as it arrives. `jupyter console` does not read output at the prompt unless `include_other_output` is set, so it appeared only after the next cell.
+
+- `result`, `print` and `dict` warn when the kernel is not running, instead of discarding the message silently.
+
+- A silent cell run before any other can be answered. Its execution counter was 0, which also meant "no cell is waiting".
+
 ## [0.2.0]
 
 The project became more usable to others.

@@ -195,9 +195,9 @@ the notifier under a mutex before freeing the `qelem`.
 dismissed patching xeus-zmq to use a timed poll as requiring an unmaintainable
 fork. That judgement no longer holds: the project already carries local patches
 against the vendored tree with a documented, idempotent apply mechanism
-(`patches/`), so one more is cheap.
+(`source/patches/`), so one more is cheap.
 
-`patches/xeus-zmq-0003-timed-poll-and-idle-callback.patch` changes
+`source/patches/xeus-zmq-0003-timed-poll-and-idle-callback.patch` changes
 `poll_channels(-1)` to poll with a timeout. The loop then observes
 `is_stopped()` within its poll interval, reaches `stop_channels()`, and the
 publisher and heartbeat threads exit -- so the join that hangs in the stack

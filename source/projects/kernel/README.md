@@ -35,8 +35,22 @@ make connect NAME=mykernel
 or directly:
 
 ```sh
-uv run jupyter console --existing ~/.local/share/jupyter/runtime/kernel-mykernel.json
+uv run jupyter console --existing ~/.local/share/jupyter/runtime/kernel-mykernel.json \
+  --ZMQTerminalInteractiveShell.include_other_output=True
 ```
+
+Without that option, which `make connect` sets, the console shows output sent
+between cells only after the next cell runs.
+
+To connect JupyterLab instead, start it with external kernels enabled:
+
+```sh
+uvx --from jupyterlab jupyter-lab \
+  --ServerApp.allow_external_kernels=True \
+  --ServerApp.external_connection_dir=$HOME/.local/share/jupyter/runtime
+```
+
+The running patch is then listed by the server as a kernel named `mx-kernel`.
 
 ## The wire contract
 
@@ -48,26 +62,29 @@ is detail.
 | Message | When |
 |---------|------|
 | `code execute <text>` | A Jupyter cell was run. `<text>` is the cell's contents as a single symbol. |
+| `code complete <id> <cursor> <text>` | Tab was pressed at position `<cursor>` in `<text>`. Optional to answer, with `matches`. |
 
 **Patch to kernel** (inlet):
 
 | Message | Effect |
 |---------|--------|
-| `result <text...>` | Completes the running cell. The text becomes `Out[n]`. |
+| `result <text...>` | Completes the running cell. The text becomes `Out[n]`. With no text, the cell completes without output. |
 | `result error <ename> <evalue...>` | Fails the running cell with that error name and message. |
 | `print <text...>` | Streams one line to the client without completing the cell. A newline is appended. |
 | `print stderr <text...>` | Same, on stderr. `print stdout ...` is also accepted. |
 | `dict <dict-name>` | Sends a named Max dictionary as JSON, completing the cell. |
+| `matches <id> <start> <names...>` | Answers `code complete <id> ...`. Each name can replace the text from `<start>` to the cursor. Must arrive within 300 ms. |
+| `cell <id> result\|print\|dict <args...>` | Same as above, but only for the cell with that id. Discarded with a console warning if that cell is no longer waiting. |
 
 **Kernel to patch** (right outlet, status):
 
 | Message | When |
 |---------|------|
+| `cell <id>` | Sent immediately before each `code execute`. Identifies the cell for `cell <id> ...` replies. |
 | `started connection_file <path>` | `start` succeeded. |
 | `stopped` | `stop` succeeded. |
 | `shutdown` | A Jupyter client requested shutdown. Not emitted for a `stop` sent from the patch, which reaches the same code path inside xeus. |
 | `kernel info <json>` | Reply to `info`. |
-| `installed <path>` | Reply to `install`. |
 | `eval <args...>` | Echo of an `eval` message. |
 
 ### Closing the loop
@@ -101,7 +118,7 @@ succeed.
 ### A patch that evaluates rather than echoes
 
 The echo loop above proves the round trip but computes nothing: `1+1` comes
-back as `1+1`. `help/kernel-calc.maxpat` is the same loop with an evaluator in
+back as `1+1`. `patchers/kernel-calc.maxpat` is the same loop with an evaluator in
 the middle, so `1+1` comes back as `2`:
 
 ```
@@ -143,11 +160,71 @@ Two things this example illustrates about the wire contract:
 - **`Out[n]` should be the value.** Anything explanatory belongs in `print`, so
   the result stays machine-readable.
 
+### Sending a file
+
+`jupyter run` sends a file as a single cell, whatever language the patch
+evaluates:
+
+```sh
+make run NAME=notebook FILE=examples/sine.js
+```
+
+It stops waiting after 10 seconds without output.
+
+### A JavaScript notebook
+
+`patchers/kernel-v8.maxpat` evaluates cells as JavaScript in `[v8 kernel-repl.js]`.
+It requires Max 9.
+
+```js
+osc = p.newdefault(450, 300, "cycle~", 440)   // p is the patcher
+dac = p.newdefault(450, 360, "ezdac~")
+p.connect(osc, 0, dac, 0)
+```
+
+- Variables, functions and classes persist between cells. A top-level `let` or
+  `const` becomes `var`, so a cell can be run again.
+- The value of the last expression becomes the output. A `Dict` is shown as
+  JSON. A cell with no value shows nothing.
+- Tab completes variables, object members, attribute names (`osc.getattr("`) and
+  named objects (`p.getnamed("`).
+- `print(...)` writes to the client. `post(...)` writes to the Max console.
+- A returned promise is awaited, up to `@timeout`. Top-level `await` is not
+  supported.
+
+A cell that starts with `%max` sends
+[messages to Max](https://docs.cycling74.com/userguide/controlling_max_with_messages/),
+one per line:
+
+```
+%max
+hidemenubar
+launchbrowser https://www.python.org
+```
+
+A cell that starts with `%script` sends `script` messages to
+[`[thispatcher]`](https://docs.cycling74.com/reference/thispatcher/):
+
+```
+%script
+newdefault thatgraph1 10 10 filtergraph~
+newdefault thatgraph2 10 200 filtergraph~
+```
+
+In `jupyter console`, Return after `%max` or `%script` starts the block and an
+empty line runs it. A single message can follow on the same line:
+`%max hidemenubar`. Max reports errors in these messages only in the Max
+console, so the cell still succeeds.
+
+Cells run on Max's main thread with full access to the patcher. A cell that
+never finishes freezes Max, and there is no way to interrupt it.
+
 ## Messages
 
 - **bang** -- output a bang from the right outlet.
 - **start** -- allocate ports, write the connection file, and begin serving.
-  Safe to call again after `stop`.
+  Safe to call again after `stop`, or after a
+  client shuts the kernel down.
 - **stop** -- stop serving and delete the connection file. The object can be
   restarted with `start`.
 - **info** -- report implementation, version, language, and whether the kernel
@@ -162,12 +239,11 @@ Two things this example illustrates about the wire contract:
   One message is one line: a newline is appended unless the text already ends
   in one.
 - **dict `<dict-name>`** -- serialise a registered Max dictionary to JSON and
-  send it as the cell's result, tagged `application/json`. Nested dictionaries
+  send it as the cell's result, as `application/json` with a `text/plain`
+  copy. Nested dictionaries
   and atomarrays are converted recursively.
-- **install** -- write a Jupyter kernelspec to
-  `~/.local/share/jupyter/kernels/mx-kernel`. This only makes the kernel
-  discoverable by name; it cannot launch one, because a kernel only exists
-  while a Max patch is running. Start from Max and connect with `--existing`.
+- **cell `<id> result|print|dict <args...>`** -- reply to a specific cell. See
+  "How results are matched to cells".
 
 ## Attributes
 
@@ -180,13 +256,18 @@ Two things this example illustrates about the wire contract:
   fire-and-forget: cells return `ok` as soon as the code reaches the outlet,
   without waiting for any answer. Waiting no longer blocks the kernel -- see
   "Execution model" -- so a long timeout costs responsiveness nothing.
+  Set it before `start`.
 
 ## How results are matched to cells
 
-A `result` is an answer to whichever cell is executing at the moment it
-arrives. The object stamps it with that cell's execution counter, and the
-interpreter discards anything stamped for a different cell. It also clears any
-leftover replies when a new cell starts.
+A plain `result` answers whichever cell is executing when it arrives. That is
+correct for a patch that replies synchronously.
+
+A patch that replies later (`[delay]`, a network request, a long render) can
+outlast `@timeout`, and its plain `result` would then answer the next cell. Such
+a patch should store the `cell <id>` from the right outlet when the code
+arrives, and reply with `cell <id> result <text>`. A reply to a cell that is no
+longer waiting is discarded. Ids are not reused while the object exists.
 
 This matters because the failure it prevents is silent. Previously an extra or
 late `result` was delivered as the answer to the *next* cell, and every
@@ -199,7 +280,8 @@ nothing masquerades as a result either.
 
 ## Output outside a cell
 
-`print` works at any time, whether or not a cell is running.
+`print` works whenever the kernel is running, whether or not a cell is. The text
+goes to the Jupyter client, not the Max console.
 
 During a cell it is delivered as the waiting thread drains the queue, so a
 long-running patch can stream progress and then answer:
@@ -219,7 +301,7 @@ publishes it on its next poll -- within the poll interval (50ms), not at the
 next cell.
 
 This depends on the local timed-poll patch against xeus-zmq
-(`patches/xeus-zmq-0003-*`). Without it the server thread blocks indefinitely
+(`source/patches/xeus-zmq-0003-*`). Without it the server thread blocks indefinitely
 between requests, there is no idle tick, and queued output waits for the next
 cell.
 
@@ -233,7 +315,7 @@ send `start`. The Max console should report a connection file and five ports.
 
 **2. Connect.** Run `make connect NAME=test`. You should get an `In [1]:`
 prompt with no exception on connect. (An exception here means the vendored
-xeus-zmq patch has been lost -- see `patches/README.md`.)
+xeus-zmq patch has been lost -- see `source/patches/README.md`.)
 
 **3. Jupyter to Max.** Type anything. The left outlet should emit
 `code execute "hello world"`. With nothing wired back, the cell fails after 30
@@ -329,7 +411,7 @@ kernel and ZMQ context. Deleting the object does the same before freeing
 everything else.
 
 This works because the vendored xeus-zmq is patched to poll with a timeout
-(`patches/xeus-zmq-0003-*`). Upstream, the loop blocks in `poll_channels(-1)`
+(`source/patches/xeus-zmq-0003-*`). Upstream, the loop blocks in `poll_channels(-1)`
 until a message arrives, so after `stop()` it never re-tests its stop flag and
 never shuts its channels down; destroying the kernel then blocks forever
 joining the publisher and heartbeat threads, which hangs Max on quit. The
@@ -352,11 +434,11 @@ asserts that stop, join and destruction all complete.
 
 ## Protocol support
 
-Implemented: `execute_request`, `complete_request` (empty matches),
+Implemented: `execute_request`, `complete_request` (answered by the patch),
 `inspect_request` (not found), `is_complete_request`, `kernel_info_request`,
 `shutdown_request`. Protocol version 5.3, via xeus 5.2.4 and xeus-zmq 3.1.1.
 
-Not implemented: completion and inspection with real content, `interrupt_request`,
+Not implemented: inspection with real content, `interrupt_request`,
 stdin / `input_request`, comms and widgets, rich media beyond a single mime
 type per result.
 
@@ -370,6 +452,5 @@ make rebuild   # clean build
 make test      # unit tests
 ```
 
-Output: `externals/kernel.mxo`. Dependent dylibs (libzmq, libcrypto, libsodium)
-are copied into the bundle and re-pointed at `@rpath`, so the external loads on
-machines without Homebrew.
+Output: `externals/kernel.mxo`. ZeroMQ is linked statically and signing uses
+macOS's CommonCrypto, so the external needs no other libraries.

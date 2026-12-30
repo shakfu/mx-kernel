@@ -257,3 +257,30 @@ TEST_CASE("a negative poll timeout restores blocking behaviour") {
     rk.kernel->stop();
     rk.thread.join();
 }
+
+TEST_CASE("a kernel shut down by a client is not serving and can be torn down") {
+    watchdog guard(30s, "teardown after client shutdown");
+
+    running_kernel rk;
+    CHECK(!rk.impl.is_serving()); // no kernel yet
+
+    xeus::xkernel* kernel = rk.kernel.get();
+    auto* interp = new mx::max_interpreter(&rk.impl);
+    std::unique_ptr<xeus::xinterpreter> owned(interp);
+
+    rk.start();
+    REQUIRE(rk.wait_until_serving());
+    rk.impl.kernel = std::move(rk.kernel);
+    CHECK(rk.impl.is_serving());
+
+    // What a client's shutdown_request does: flag the interpreter, stop the loop.
+    interp->shutdown_request();
+    CHECK(!rk.impl.is_serving());
+    kernel->stop();
+    rk.thread.join();
+
+    // What `start` does next: stop again, then destroy.
+    kernel->stop();
+    rk.impl.kernel.reset();
+    CHECK(!rk.impl.is_serving());
+}

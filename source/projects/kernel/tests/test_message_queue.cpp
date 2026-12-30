@@ -53,7 +53,7 @@ TEST_CASE("ThreadSafeQueue with OutletMessage") {
     msg.atoms.push_back(std::string("execute"));
     msg.atoms.push_back(std::string("print(42)"));
     msg.outlet_index = 0;
-    msg.execution_counter = 1;
+    msg.cell_id = 1;
 
     q.push(std::move(msg));
 
@@ -64,7 +64,7 @@ TEST_CASE("ThreadSafeQueue with OutletMessage") {
     CHECK(std::get<std::string>(result->atoms[0]) == "execute");
     CHECK(std::get<std::string>(result->atoms[1]) == "print(42)");
     CHECK(result->outlet_index == 0);
-    CHECK(result->execution_counter == 1);
+    CHECK(result->cell_id == 1);
 }
 
 TEST_CASE("ResultMessage") {

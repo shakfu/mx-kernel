@@ -172,6 +172,8 @@ TEST_CASE("write_connection_file") {
         CHECK(j["hb_port"] == 12349);
         CHECK(j["signature_scheme"] == "hmac-sha256");
         CHECK(j["key"].get<std::string>().size() == 64);
+        // Jupyter Server skips external connection files that lack this.
+        CHECK(j["kernel_name"] == "mx-kernel");
     }
 
     SUBCASE("file is readable only by its owner") {

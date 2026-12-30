@@ -4,6 +4,8 @@
 build/
 externals/*
 build-test/
+build-release/
+dist/
 
 # Prerequisites
 *.d

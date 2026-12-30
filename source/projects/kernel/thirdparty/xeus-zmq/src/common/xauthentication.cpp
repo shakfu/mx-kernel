@@ -14,6 +14,10 @@
 #include <stdexcept>
 #include <vector>
 
+// LOCAL PATCH (mx-kernel) -- use CommonCrypto on macOS. See source/patches/README.md
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonHMAC.h>
+#else
 #include <openssl/opensslv.h>
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 #include <openssl/hmac.h>
@@ -25,6 +29,7 @@
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #endif
+#endif // __APPLE__
 
 #include "xeus/xstring_utils.hpp"
 #include "xauthentication.hpp"
@@ -47,6 +52,75 @@ namespace xeus
         return m_size;
     }
 
+#if defined(__APPLE__)
+    // Specialization of xauthentication using CommonCrypto.
+    class commoncrypto_xauthentication : public xauthentication
+    {
+    public:
+
+        commoncrypto_xauthentication(const std::string& scheme, const std::string& key)
+            : m_key(key)
+        {
+            struct algorithm { CCHmacAlgorithm id; std::size_t length; };
+            static const std::map<std::string, algorithm> schemes = {
+                {"hmac-sha1", {kCCHmacAlgSHA1, CC_SHA1_DIGEST_LENGTH}},
+                {"hmac-sha224", {kCCHmacAlgSHA224, CC_SHA224_DIGEST_LENGTH}},
+                {"hmac-sha256", {kCCHmacAlgSHA256, CC_SHA256_DIGEST_LENGTH}},
+                {"hmac-sha384", {kCCHmacAlgSHA384, CC_SHA384_DIGEST_LENGTH}},
+                {"hmac-sha512", {kCCHmacAlgSHA512, CC_SHA512_DIGEST_LENGTH}}
+            };
+            const auto it = schemes.find(scheme);
+            if (it == schemes.end())
+            {
+                throw std::runtime_error("Unsupported signature scheme: " + scheme);
+            }
+            m_algorithm = it->second.id;
+            m_length = it->second.length;
+        }
+
+    private:
+
+        std::string sign_impl(const xraw_buffer& header,
+                              const xraw_buffer& parent_header,
+                              const xraw_buffer& meta_data,
+                              const xraw_buffer& content) const override
+        {
+            CCHmacContext context;
+            CCHmacInit(&context, m_algorithm, m_key.data(), m_key.size());
+            for (const xraw_buffer* part : {&header, &parent_header, &meta_data, &content})
+            {
+                CCHmacUpdate(&context, part->data(), part->size());
+            }
+            std::vector<unsigned char> signature(m_length);
+            CCHmacFinal(&context, signature.data());
+            return hex_string(signature);
+        }
+
+        bool verify_impl(const xraw_buffer& signature,
+                         const xraw_buffer& header,
+                         const xraw_buffer& parent_header,
+                         const xraw_buffer& meta_data,
+                         const xraw_buffer& content) const override
+        {
+            const std::string expected = sign_impl(header, parent_header, meta_data, content);
+            if (signature.size() != expected.size())
+            {
+                return false;
+            }
+            // Constant time, so a mismatch does not reveal its position.
+            unsigned char difference = 0;
+            for (std::size_t i = 0; i < expected.size(); ++i)
+            {
+                difference |= static_cast<unsigned char>(expected[i]) ^ signature.data()[i];
+            }
+            return difference == 0;
+        }
+
+        std::string m_key;
+        CCHmacAlgorithm m_algorithm;
+        std::size_t m_length;
+    };
+#else
     // Specialization of xauthentication using OpenSSL.
     class openssl_xauthentication : public xauthentication
     {
@@ -86,6 +160,7 @@ namespace xeus
 #endif
         mutable std::mutex m_mac_mutex;
     };
+#endif // __APPLE__
 
     // Specialization of xauthentication without any signature checking.
     class no_xauthentication : public xauthentication
@@ -135,10 +210,15 @@ namespace xeus
         }
         else
         {
+#if defined(__APPLE__)
+            return std::make_unique<commoncrypto_xauthentication>(scheme, key);
+#else
             return std::make_unique<openssl_xauthentication>(scheme, key);
+#endif
         }
     }
 
+#if !defined(__APPLE__)
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
     inline const EVP_MD* asevp(const std::string& scheme)
     {
@@ -263,6 +343,7 @@ namespace xeus
         return hex_string(sig);
 
     }
+#endif // !__APPLE__
 
     std::string no_xauthentication::sign_impl(const xraw_buffer& /*header*/,
                                               const xraw_buffer& /*parent_header*/,

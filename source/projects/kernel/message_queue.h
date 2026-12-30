@@ -19,27 +19,38 @@ struct OutletMessage {
     std::string selector;
     std::vector<AtomValue> atoms;
     int outlet_index = 0; // 0 = left, 1 = right
-    int execution_counter = 0;
+    int cell_id = 0;
 };
 
 // Result flowing back from Max to the kernel thread.
 //
-// execution_counter is stamped by the external at push time with the cell that
-// was waiting when the message arrived (0 means "no cell was waiting"). The
-// interpreter discards any result whose counter does not match its own, which
-// keeps a late or duplicated reply from being attributed to the wrong cell.
+// cell_id names the cell being answered: the id the patch supplied, or failing
+// that the cell that was waiting on arrival (0 means "no cell was waiting").
+// The interpreter discards a result whose id is not the running cell's.
 struct ResultMessage {
     std::string text;
     std::string error_name;  // non-empty => error
     std::string error_value;
     std::string stream_name; // "stdout" / "stderr", empty => execution_result
     std::string mime_type;   // e.g. "application/json", empty => text/plain
-    int execution_counter = 0;
+    int cell_id = 0;
 
     bool is_error() const { return !error_name.empty(); }
 
+    // Completes a cell without output.
+    bool is_empty() const {
+        return text.empty() && mime_type.empty() && !is_error() && !is_stream();
+    }
+
     // A stream message is intermediate output: it does not complete a cell.
     bool is_stream() const { return !stream_name.empty(); }
+};
+
+// Names a patch offers for a completion request.
+struct CompletionMessage {
+    int request_id = 0;
+    int start = 0; // cursor position where the text being completed begins
+    std::vector<std::string> matches;
 };
 
 // Minimal thread-safe FIFO queue. Mutex + deque + condition variable, so a

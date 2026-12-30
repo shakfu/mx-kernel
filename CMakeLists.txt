@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.19)
 string(REGEX REPLACE "(.*)/" "" THIS_FOLDER_NAME "${CMAKE_CURRENT_SOURCE_DIR}")
 project(${THIS_FOLDER_NAME})
 
-option(C74_BUILD_FAT "Build Universal Externals" OFF) # not supported (you're on your own! :-)
+option(C74_BUILD_FAT "Build for both x86_64 and arm64" OFF)
 option(ENABLE_LTO "enable link-time / interprocedural optimization" OFF)
 option(BUILD_TESTS "Build unit tests" OFF)
 
@@ -52,17 +52,6 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         message("CMAKE_OSX_ARCHITECTURES set to ${CMAKE_OSX_ARCHITECTURES}")
     endif()
 
-    # i.e check if homebrew is used, set local prefix accordingly
-    set(local_prefix "/usr/local")
-    execute_process(
-        COMMAND brew --prefix
-        OUTPUT_VARIABLE homebrew_prefix
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-    if(DEFINED homebrew_prefix)
-        set(HAS_HOMEBREW 1)
-        set(local_prefix ${homebrew_prefix})
-    endif()
 endif()
 
 MACRO(SUBDIRLIST result curdir)
@@ -102,9 +91,6 @@ endforeach ()
 #
 # Set it after the subdirectories are added, so this wins over the SDK's FORCE;
 # CMake reads the cache at generate time, so every target picks it up.
-#
-# 10.11 was fiction in any case: the Homebrew libzmq and libcrypto bundled into
-# the external are themselves built for far newer macOS.
 set(MX_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING
     "Minimum macOS version the external supports")
 

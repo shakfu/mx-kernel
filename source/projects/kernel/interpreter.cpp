@@ -13,6 +13,10 @@ namespace {
 // teardown can be delayed by a cell that is waiting for a result.
 constexpr std::chrono::milliseconds k_wait_slice{100};
 
+// How long Tab waits for the patch. xeus needs the reply from this call, so the
+// server thread is blocked meanwhile. jupyter console gives up after 1s.
+constexpr std::chrono::milliseconds k_completion_wait{300};
+
 // Jupyter stream output is raw text: the client inserts no line breaks of its
 // own. One Max `print` message is one line, so terminate it here -- otherwise
 // consecutive messages run together, and the next Out[n] collides with the
@@ -74,6 +78,7 @@ void max_interpreter::execute_request_impl(send_reply_callback cb,
     p.cb = std::move(cb);
     p.context = m_dispatch_context;
     p.counter = execution_counter;
+    p.cell_id = ++m_impl->last_cell_id;
     p.code = code;
     p.silent = config.silent;
     p.timeout_s = m_impl->timeout.load();
@@ -94,14 +99,14 @@ void max_interpreter::start_front() {
     // Drop replies left over from an earlier cell before this one can see
     // them, then declare this cell the one results belong to.
     m_impl->result_queue.clear();
-    m_impl->current_execution.store(p.counter);
+    m_impl->current_execution.store(p.cell_id);
 
     OutletMessage msg;
     msg.selector = "code";
     msg.atoms.push_back(std::string("execute"));
     msg.atoms.push_back(p.code);
     msg.outlet_index = 0; // left outlet
-    msg.execution_counter = p.counter;
+    msg.cell_id = p.cell_id;
 
     m_impl->outlet_queue.push(std::move(msg));
     m_impl->notify_main_thread();
@@ -130,16 +135,26 @@ nl::json ok_reply(int counter) {
     return reply;
 }
 
-nl::json error_reply(const std::string& ename, const std::string& evalue) {
+nl::json error_reply(const std::string& ename, const std::string& evalue,
+                     const std::vector<std::string>& traceback) {
     nl::json reply;
     reply["status"] = "error";
     reply["ename"] = ename;
     reply["evalue"] = evalue;
-    reply["traceback"] = nl::json::array();
+    reply["traceback"] = traceback;
     return reply;
 }
 
 } // namespace
+
+void max_interpreter::fail_front(const std::string& ename, const std::string& evalue) {
+    // jupyter console prints only the traceback, so an empty one hides the error.
+    const std::vector<std::string> traceback{ename + ": " + evalue};
+    if (!m_pending.front().silent) {
+        publish_execution_error(ename, evalue, traceback);
+    }
+    complete_front(error_reply(ename, evalue, traceback));
+}
 
 bool max_interpreter::service_front() {
     pending_execution& p = m_pending.front();
@@ -158,11 +173,7 @@ bool max_interpreter::service_front() {
     // Teardown or a client shutdown: answer rather than leave the client
     // waiting on a reply that will never come.
     if (!m_impl->alive.load() || m_impl->shutdown_requested.load()) {
-        const std::string evalue = "kernel is shutting down";
-        if (!p.silent) {
-            publish_execution_error("MaxShutdown", evalue, {});
-        }
-        complete_front(error_reply("MaxShutdown", evalue));
+        fail_front("MaxShutdown", "kernel is shutting down");
         return true;
     }
 
@@ -170,14 +181,12 @@ bool max_interpreter::service_front() {
         const ResultMessage& r = result.value();
 
         // A reply stamped for a different cell is stale; drop it.
-        if (r.execution_counter != p.counter) {
+        if (r.cell_id != p.cell_id) {
             continue;
         }
 
         if (r.is_error()) {
-            publish_execution_error(r.error_name, r.error_value, {});
-            nl::json reply = error_reply(r.error_name, r.error_value);
-            complete_front(std::move(reply));
+            fail_front(r.error_name, r.error_value);
             return true;
         }
 
@@ -187,11 +196,22 @@ bool max_interpreter::service_front() {
             continue;
         }
 
+        if (r.is_empty()) {
+            complete_front(ok_reply(p.counter));
+            return true;
+        }
+
+        // text/plain is always present: jupyter console shows nothing without it.
         nl::json data;
-        if (!r.mime_type.empty()) {
+        data["text/plain"] = r.text;
+        if (r.mime_type == "application/json") {
+            // The protocol wants the JSON value itself, not a string of it.
+            nl::json value = nl::json::parse(r.text, nullptr, false);
+            if (!value.is_discarded()) {
+                data[r.mime_type] = std::move(value);
+            }
+        } else if (!r.mime_type.empty()) {
             data[r.mime_type] = r.text;
-        } else {
-            data["text/plain"] = r.text;
         }
         publish_execution_result(p.counter, std::move(data), nl::json::object());
         const int counter = p.counter;
@@ -205,14 +225,8 @@ bool max_interpreter::service_front() {
 
     // No result within the deadline. A timeout is not a success -- report it
     // as an error so programmatic clients can tell the difference.
-    const std::string ename = "MaxTimeout";
-    const std::string evalue =
-        "no result from Max within " + std::to_string(p.timeout_s) + "s: " + p.code;
-
-    if (!p.silent) {
-        publish_execution_error(ename, evalue, {});
-    }
-    complete_front(error_reply(ename, evalue));
+    fail_front("MaxTimeout",
+               "no result from Max within " + std::to_string(p.timeout_s) + "s: " + p.code);
     return true;
 }
 
@@ -247,10 +261,40 @@ void max_interpreter::on_idle() {
 
 nl::json max_interpreter::complete_request_impl(const std::string& code,
                                                 int cursor_pos) {
+    const int id = ++m_completion_id;
+    m_impl->completion_queue.clear();
+
+    OutletMessage msg;
+    msg.selector = "code";
+    msg.atoms = {std::string("complete"), static_cast<long>(id),
+                 static_cast<long>(cursor_pos), code};
+    m_impl->outlet_queue.push(std::move(msg));
+    m_impl->notify_main_thread();
+
+    nl::json matches = nl::json::array();
+    int start = cursor_pos;
+
+    const auto deadline = std::chrono::steady_clock::now() + k_completion_wait;
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            break;
+        }
+        auto answer = m_impl->completion_queue.wait_pop(left);
+        // An answer with another id belongs to a request that timed out.
+        if (answer && answer->request_id == id) {
+            start = std::clamp(answer->start, 0, std::max(cursor_pos, 0));
+            matches = answer->matches;
+            break;
+        }
+    }
+
     nl::json reply;
-    reply["matches"] = nl::json::array();
-    reply["cursor_start"] = cursor_pos;
+    reply["matches"] = std::move(matches);
+    reply["cursor_start"] = start;
     reply["cursor_end"] = cursor_pos;
+    reply["metadata"] = nl::json::object();
     reply["status"] = "ok";
     return reply;
 }
@@ -267,13 +311,27 @@ nl::json max_interpreter::inspect_request_impl(const std::string& code,
 }
 
 nl::json max_interpreter::is_complete_request_impl(const std::string& code) {
+    // Return after a lone "%name" line starts a block, which an empty line ends.
+    // Anything else is complete: only the patch knows its language.
+    const size_t eol = code.find('\n');
+    const std::string first = code.substr(0, eol);
+    const bool is_magic = first.size() > 1 && first[0] == '%'
+                       && first.find_first_of(" \t") == std::string::npos;
+    const bool ended = !code.empty() && code.back() == '\n';
+
     nl::json reply;
-    reply["status"] = "complete";
+    if (is_magic && !ended) {
+        reply["status"] = "incomplete";
+        reply["indent"] = "";
+    } else {
+        reply["status"] = "complete";
+    }
     return reply;
 }
 
 nl::json max_interpreter::kernel_info_request_impl() {
     nl::json reply;
+    reply["status"] = "ok";
     reply["protocol_version"] = "5.3";
     reply["implementation"] = "max_kernel";
     reply["implementation_version"] = MX_KERNEL_VERSION;

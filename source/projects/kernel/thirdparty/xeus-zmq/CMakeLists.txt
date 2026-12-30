@@ -123,7 +123,10 @@ if (NOT TARGET libzmq AND NOT TARGET libzmq-static)
     endif ()
 endif ()
 
-find_package(OpenSSL REQUIRED)
+# LOCAL PATCH (mx-kernel) -- macOS uses CommonCrypto. See source/patches/README.md
+if (NOT APPLE)
+    find_package(OpenSSL REQUIRED)
+endif ()
 
 # Source files
 # ============
@@ -244,8 +247,11 @@ macro(xeus_zmq_create_target target_name linkage output_name)
         PUBLIC nlohmann_json::nlohmann_json
         PUBLIC ${XEUS_TARGET_NAME}
         PRIVATE ${CPPZMQ_TARGET_NAME}
-        PRIVATE OpenSSL::Crypto
     )
+
+    if (NOT APPLE)
+        target_link_libraries(${target_name} PRIVATE OpenSSL::Crypto)
+    endif ()
 
     if (NOT MSVC)
         if (APPLE)

@@ -31,7 +31,7 @@ namespace xeus
     // API for inheriting classes //
     ////////////////////////////////
 
-    // LOCAL PATCH (mx-kernel) -- see patches/README.md
+    // LOCAL PATCH (mx-kernel) -- see source/patches/README.md
     void xserver_zmq::set_idle_callback(idle_callback_type cb)
     {
         m_idle_callback = std::move(cb);

@@ -1,0 +1,20 @@
+{
+    "name": "mx-kernel",
+    "displayname": "mx-kernel",
+    "version": "0.3.0",
+    "author": "Shakeeb Alireza",
+    "authors": ["Shakeeb Alireza"],
+    "description": "Control a running Max patch from a Jupyter notebook or console.",
+    "tags": ["jupyter", "javascript", "scripting", "live coding"],
+    "website": "https://github.com/shakfu/mx-kernel",
+    "extensible": 0,
+    "extends": "",
+    "max_version_min": "8.0.0",
+    "max_version_max": "none",
+    "os": {
+        "macintosh": {
+            "platform": ["x64", "aarch64"],
+            "min_version": "10.15"
+        }
+    }
+}

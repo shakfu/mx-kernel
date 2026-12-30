@@ -152,7 +152,7 @@ Out[1]: Executed in Max: print("hello from jupyter")
 - **Cause:** xeus-zmq sent JSON `null` rather than `{}` for `parent_header`
   on the startup `iopub_welcome` message -- not a jupyter-console bug
 - **Fix:** patched in xeus-zmq; see `jupyter_console_issue.md` and
-  `patches/README.md`
+  `source/patches/README.md`
 
 ## Next Steps / Future Enhancements
 

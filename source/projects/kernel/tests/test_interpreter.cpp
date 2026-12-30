@@ -9,6 +9,7 @@
 #include "../version.h"
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <thread>
 #include <vector>
@@ -85,7 +86,7 @@ struct harness {
 
     // Answer the cell that is currently executing, from another thread.
     void reply_from_max(mx::ResultMessage msg) {
-        msg.execution_counter = impl.current_execution.load();
+        msg.cell_id = impl.current_execution.load();
         impl.result_queue.push(std::move(msg));
     }
 
@@ -166,7 +167,7 @@ TEST_CASE("a second cell is accepted while the first is still waiting") {
     // Answer the first.
     mx::ResultMessage a;
     a.text = "one";
-    a.execution_counter = h.impl.current_execution.load();
+    a.cell_id = h.impl.current_execution.load();
     h.impl.result_queue.push(std::move(a));
     h.interp.on_idle();
 
@@ -180,7 +181,7 @@ TEST_CASE("a second cell is accepted while the first is still waiting") {
 
     mx::ResultMessage b;
     b.text = "two";
-    b.execution_counter = h.impl.current_execution.load();
+    b.cell_id = h.impl.current_execution.load();
     h.impl.result_queue.push(std::move(b));
     h.interp.on_idle();
 
@@ -213,12 +214,12 @@ TEST_CASE("a deferred cell publishes under its own request context") {
     mx::ResultMessage progress;
     progress.stream_name = "stdout";
     progress.text = "from cell one";
-    progress.execution_counter = h.impl.current_execution.load();
+    progress.cell_id = h.impl.current_execution.load();
     h.impl.result_queue.push(std::move(progress));
 
     mx::ResultMessage a;
     a.text = "one";
-    a.execution_counter = h.impl.current_execution.load();
+    a.cell_id = h.impl.current_execution.load();
     h.impl.result_queue.push(std::move(a));
 
     h.interp.on_idle();
@@ -323,7 +324,64 @@ TEST_CASE("a result carrying a mime type is published under that mime type") {
 
     auto results = h.of_type("execute_result");
     REQUIRE(results.size() == 1);
-    CHECK(results[0].content["data"]["application/json"] == "{\"freq\":440}");
+    const nl::json& data = results[0].content["data"];
+    // A JSON value, not a string containing JSON.
+    REQUIRE(data["application/json"].is_object());
+    CHECK(data["application/json"]["freq"] == 440);
+    // jupyter console displays only text/plain.
+    CHECK(data["text/plain"] == "{\"freq\":440}");
+}
+
+TEST_CASE("a late reply naming a timed-out cell cannot answer the next one") {
+    harness h;
+    h.impl.timeout.store(1);
+
+    CHECK(h.execute("slow")["ename"] == "MaxTimeout");
+    auto first = h.impl.outlet_queue.try_pop();
+    REQUIRE(first.has_value());
+
+    nl::json reply;
+    bool done = false;
+    h.begin("next", &reply, &done);
+    auto second = h.impl.outlet_queue.try_pop();
+    REQUIRE(second.has_value());
+    CHECK(second->cell_id != first->cell_id);
+
+    mx::ResultMessage late;
+    late.text = "answer to slow";
+    CHECK(!h.impl.answer_cell(first->cell_id, late));
+    h.interp.on_idle();
+    CHECK(!done);
+
+    mx::ResultMessage right;
+    right.text = "answer to next";
+    CHECK(h.impl.answer_cell(second->cell_id, right));
+    h.interp.on_idle();
+    REQUIRE(done);
+
+    auto results = h.of_type("execute_result");
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].content["data"]["text/plain"] == "answer to next");
+}
+
+TEST_CASE("a silent first cell can be answered") {
+    harness h;
+    h.impl.timeout.store(1);
+
+    // Jupyter's counter is still 0 here, which used to read as "no cell".
+    nl::json reply;
+    bool done = false;
+    h.interp.execute_request(xeus::xrequest_context{},
+                             [&](nl::json r) { reply = std::move(r); done = true; },
+                             "quiet", xeus::execute_request_config{true, true, false},
+                             nl::json::object());
+
+    mx::ResultMessage r;
+    r.text = "ok";
+    CHECK(h.impl.answer_cell(h.impl.current_execution.load(), r));
+    h.interp.on_idle();
+    REQUIRE(done);
+    CHECK(reply["status"] == "ok");
 }
 
 TEST_CASE("an error result fails the cell") {
@@ -345,7 +403,13 @@ TEST_CASE("an error result fails the cell") {
     CHECK(reply["status"] == "error");
     CHECK(reply["ename"] == "MaxError");
     CHECK(reply["evalue"] == "no such object");
-    CHECK(h.has_type("error"));
+
+    // jupyter console prints nothing but the traceback.
+    const nl::json traceback = {"MaxError: no such object"};
+    CHECK(reply["traceback"] == traceback);
+    auto errors = h.of_type("error");
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].content["traceback"] == traceback);
 }
 
 TEST_CASE("stream output does not end the cell") {
@@ -435,6 +499,7 @@ TEST_CASE("no result within the timeout reports an error, not success") {
 
     CHECK(reply["status"] == "error");
     CHECK(reply["ename"] == "MaxTimeout");
+    CHECK(reply["traceback"].size() == 1);
     CHECK(elapsed >= std::chrono::milliseconds(900));
 }
 
@@ -457,7 +522,7 @@ TEST_CASE("a result left over from an earlier cell cannot answer the next one") 
     // Max replied twice to cell 1; the extra reply is still queued.
     mx::ResultMessage stale;
     stale.text = "stale answer";
-    stale.execution_counter = 1;
+    stale.cell_id = 1;
     h.impl.result_queue.push(std::move(stale));
 
     nl::json reply = h.execute("cell two");
@@ -481,7 +546,7 @@ TEST_CASE("a result stamped for another cell is discarded, not delivered") {
         // Deliberately wrong counter -- a late reply to a previous cell.
         mx::ResultMessage r;
         r.text = "belongs to someone else";
-        r.execution_counter = h.impl.current_execution.load() + 99;
+        r.cell_id = h.impl.current_execution.load() + 99;
         h.impl.result_queue.push(std::move(r));
     });
 
@@ -628,6 +693,7 @@ TEST_CASE("kernel_info reports the max language") {
 
     nl::json info = h.interp.kernel_info_request();
 
+    CHECK(info["status"] == "ok");
     CHECK(info["implementation"] == "max_kernel");
     CHECK(info["protocol_version"] == "5.3");
     CHECK(info["language_info"]["name"] == "max");
@@ -646,4 +712,89 @@ TEST_CASE("a cleared notifier is not called") {
     CHECK(h.notify_count == 0);
     // The message is still queued; only the wake-up is suppressed.
     CHECK(h.impl.outlet_queue.size() == 1);
+}
+
+TEST_CASE("floats keep full precision") {
+    CHECK(mx::format_float(6.283185307179586) == "6.283185307179586");
+    CHECK(mx::format_float(1234567.5) == "1234567.5");
+    CHECK(mx::format_float(0.1) == "0.1");
+    CHECK(mx::format_float(2.0) == "2");
+    CHECK(mx::format_float(-0.5) == "-0.5");
+    CHECK(mx::format_float(INFINITY) == "inf");
+    CHECK(mx::format_float(NAN) == "nan");
+}
+
+TEST_CASE("an empty result completes the cell without output") {
+    harness h;
+    h.impl.timeout.store(5);
+
+    nl::json reply;
+    bool done = false;
+    h.begin("var x = 1", &reply, &done);
+    CHECK(h.impl.answer_cell(h.impl.current_execution.load(), mx::ResultMessage{}));
+    h.interp.on_idle();
+
+    REQUIRE(done);
+    CHECK(reply["status"] == "ok");
+    CHECK(h.of_type("execute_result").empty());
+}
+
+TEST_CASE("a magic line starts a block that an empty line ends") {
+    harness h;
+    auto status = [&h](const std::string& code) {
+        return h.interp.is_complete_request(code)["status"].get<std::string>();
+    };
+    CHECK(status("%max") == "incomplete");
+    CHECK(status("%max\nhidemenubar") == "incomplete");
+    CHECK(status("%max\nhidemenubar\n") == "complete");
+    CHECK(status("%max hidemenubar") == "complete"); // one-line form
+    CHECK(status("1+1") == "complete");
+    CHECK(status("%") == "complete");
+    CHECK(status("") == "complete");
+}
+
+TEST_CASE("a completion reply has every field the protocol requires") {
+    harness h;
+    nl::json reply = h.interp.complete_request("osc.", 4);
+
+    CHECK(reply["status"] == "ok");
+    CHECK(reply["matches"].is_array());
+    CHECK(reply["cursor_start"] == 4);
+    CHECK(reply["cursor_end"] == 4);
+    // jupyter console crashes on Tab without this.
+    REQUIRE(reply.contains("metadata"));
+    CHECK(reply["metadata"].is_object());
+}
+
+TEST_CASE("completion returns the names the patch offers") {
+    harness h;
+    max_side patch([&h] {
+        std::optional<mx::OutletMessage> msg;
+        while (!(msg = h.impl.outlet_queue.try_pop())) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(msg->selector == "code");
+        CHECK(msg->cell_id == 0); // not a cell: no `cell <id>` is announced
+        REQUIRE(msg->atoms.size() == 4);
+        CHECK(std::get<std::string>(msg->atoms[0]) == "complete");
+        const int id = static_cast<int>(std::get<long>(msg->atoms[1]));
+        CHECK(std::get<long>(msg->atoms[2]) == 6);
+        CHECK(std::get<std::string>(msg->atoms[3]) == "osc.ge");
+
+        h.impl.completion_queue.push({id - 1, 0, {"late"}}); // earlier request
+        h.impl.completion_queue.push({id, 4, {"getattr", "getboxattr"}});
+    });
+
+    nl::json reply = h.interp.complete_request("osc.ge", 6);
+    CHECK(reply["matches"] == nl::json({"getattr", "getboxattr"}));
+    CHECK(reply["cursor_start"] == 4);
+    CHECK(reply["cursor_end"] == 6);
+}
+
+TEST_CASE("completion gives up quickly when the patch does not answer") {
+    harness h;
+    const auto start = std::chrono::steady_clock::now();
+    nl::json reply = h.interp.complete_request("x", 1);
+    CHECK(reply["matches"].empty());
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(900));
 }

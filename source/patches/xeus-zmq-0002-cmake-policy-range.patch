@@ -25,7 +25,7 @@ Verified with CMake 4.4.2: unit tests pass and the external builds, links and
 signs unchanged.
 
 Applies to: xeus-zmq 3.1.1
-Upstream: not yet reported -- see patches/README.md
+Upstream: not yet reported -- see source/patches/README.md
 
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt

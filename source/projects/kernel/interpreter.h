@@ -73,7 +73,8 @@ private:
     struct pending_execution {
         send_reply_callback cb;
         xeus::xrequest_context context;
-        int counter = 0;
+        int counter = 0; // Jupyter's In[n]
+        int cell_id = 0; // unique; matches replies to this cell
         std::string code;
         bool silent = false;
         long timeout_s = 0;
@@ -87,11 +88,13 @@ private:
     bool service_front();
     void start_front();
     void complete_front(nl::json reply);
+    void fail_front(const std::string& ename, const std::string& evalue);
 
     // Publish anything Max queued outside of a cell as stream output.
     void flush_async_output();
 
     std::deque<pending_execution> m_pending;
+    int m_completion_id = 0;
 
     // Context of the request xeus is currently dispatching.
     xeus::xrequest_context m_dispatch_context;

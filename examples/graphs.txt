@@ -1,0 +1,5 @@
+%script
+// [thispatcher] script messages, one per line.
+//   make run NAME=notebook FILE=examples/graphs.txt
+newdefault thatgraph1 450 200 filtergraph~
+newdefault thatgraph2 450 350 filtergraph~

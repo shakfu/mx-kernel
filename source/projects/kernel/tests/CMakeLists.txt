@@ -19,6 +19,7 @@ add_executable(kernel_tests
     test_message_queue.cpp
     test_interpreter.cpp
     test_server_shutdown.cpp
+    test_authentication.cpp
     ../connection.cpp
     ../interpreter.cpp
     ../types.cpp
@@ -32,4 +33,5 @@ target_link_libraries(kernel_tests PRIVATE xeus-static xeus-zmq-static)
 target_include_directories(kernel_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/xeus/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/xeus-zmq/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/xeus-zmq/src/common
 )

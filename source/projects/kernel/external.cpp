@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -58,7 +57,9 @@ void kernel_info(t_kernel* x);
 void kernel_result(t_kernel* x, t_symbol* s, long argc, t_atom* argv);
 void kernel_print(t_kernel* x, t_symbol* s, long argc, t_atom* argv);
 void kernel_dict(t_kernel* x, t_symbol* s);
-void kernel_install(t_kernel* x);
+void kernel_cell(t_kernel* x, t_symbol* s, long argc, t_atom* argv);
+void kernel_matches(t_kernel* x, t_symbol* s, long argc, t_atom* argv);
+t_max_err kernel_timeout_set(t_kernel* x, void* attr, long argc, t_atom* argv);
 void kernel_outlet_drain(t_kernel* x);
 
 static void kernel_thread_func(t_kernel* x);
@@ -92,24 +93,54 @@ static std::string atoms_to_string(t_object* owner, long argc, t_atom* argv,
         } else if (type == A_LONG) {
             ss << atom_getlong(argv + i);
         } else {
-            ss << atom_getfloat(argv + i);
+            ss << mx::format_float(atom_getfloat(argv + i));
         }
     }
 
     return ss.str();
 }
 
+// Warn and return false if the kernel is stopped: a reply would go nowhere.
+static bool require_running(t_kernel* x) {
+    if (x->impl->is_serving()) {
+        return true;
+    }
+    object_warn((t_object*)x, "not running; send 'start' first");
+    return false;
+}
+
 // Queue a message for a cell, or as free-standing output when no cell is
 // waiting. Results that arrive outside an execution used to be delivered as
 // the answer to whichever cell ran next; routing them to the async queue keeps
 // the text without letting it masquerade as a result.
-static void queue_for_jupyter(t_kernel* x, mx::ResultMessage result) {
+//
+// A non-zero cell_id is the patch naming the cell it is answering. If that cell
+// is no longer waiting the reply is dropped.
+static void queue_for_jupyter(t_kernel* x, mx::ResultMessage result, int cell_id) {
     auto* impl = x->impl;
+
+    if (!require_running(x)) {
+        return;
+    }
+
+    if (cell_id != 0) {
+        if (!impl->answer_cell(cell_id, std::move(result))) {
+            object_warn((t_object*)x,
+                        "cell %d is not waiting; reply discarded", cell_id);
+        }
+        return;
+    }
+
     const int pending = impl->current_execution.load();
 
     if (pending != 0) {
-        result.execution_counter = pending;
+        result.cell_id = pending;
         impl->result_queue.push(std::move(result));
+        return;
+    }
+
+    // An empty result completes a cell; with no cell there is nothing to show.
+    if (result.is_empty()) {
         return;
     }
 
@@ -151,7 +182,8 @@ void ext_main(void* r) {
     class_addmethod(c, (method)kernel_result,  "result",  A_GIMME, 0);
     class_addmethod(c, (method)kernel_print,   "print",   A_GIMME, 0);
     class_addmethod(c, (method)kernel_dict,    "dict",    A_SYM,   0);
-    class_addmethod(c, (method)kernel_install, "install", 0);
+    class_addmethod(c, (method)kernel_cell,    "cell",    A_GIMME, 0);
+    class_addmethod(c, (method)kernel_matches, "matches", A_GIMME, 0);
 
     CLASS_ATTR_SYM(c, "name", 0, t_kernel, name);
     CLASS_ATTR_LABEL(c, "name", 0, "Unique Name");
@@ -164,6 +196,7 @@ void ext_main(void* r) {
     CLASS_ATTR_LONG(c, "timeout", 0, t_kernel, timeout);
     CLASS_ATTR_LABEL(c, "timeout", 0, "Result Timeout (seconds, 0 = do not wait)");
     CLASS_ATTR_BASIC(c, "timeout", 0);
+    CLASS_ATTR_ACCESSORS(c, "timeout", NULL, kernel_timeout_set);
 
     class_register(CLASS_BOX, c);
     kernel_class = c;
@@ -292,6 +325,13 @@ void kernel_outlet_drain(t_kernel* x) {
             }
         }
 
+        // Right outlet first, so the patch holds the id before the code arrives.
+        if (m.cell_id != 0 && x->outlet_right) {
+            t_atom id;
+            atom_setlong(&id, m.cell_id);
+            outlet_anything(x->outlet_right, gensym("cell"), 1, &id);
+        }
+
         void* outlet = (m.outlet_index == 0) ? x->outlet_left : x->outlet_right;
         if (outlet) {
             outlet_anything(outlet, gensym(m.selector.c_str()),
@@ -406,8 +446,18 @@ void kernel_start(t_kernel* x) {
         return;
     }
 
-    if (impl->kernel) {
+    if (impl->is_serving()) {
         object_warn((t_object*)x, "already running");
+        return;
+    }
+
+    // A client shutdown ends the server loop but leaves the kernel allocated.
+    kernel_shutdown(x, std::chrono::milliseconds(2000));
+
+    if (impl->leaked) {
+        // The old server thread still uses impl, so it cannot be reused.
+        object_error((t_object*)x,
+                     "previous server thread is still running; recreate the object");
         return;
     }
 
@@ -493,7 +543,8 @@ void kernel_start(t_kernel* x) {
         impl->kernel_thread = new std::thread(kernel_thread_func, x);
 
         object_post((t_object*)x, "started successfully");
-        object_post((t_object*)x, "connect with: jupyter console --existing %s",
+        object_post((t_object*)x, "connect with: jupyter console --existing '%s' "
+                    "--ZMQTerminalInteractiveShell.include_other_output=True",
                     impl->connection_file.c_str());
 
         if (x->outlet_right) {
@@ -549,6 +600,18 @@ void kernel_stop(t_kernel* x) {
     }
 }
 
+// Applies to cells submitted from now on; waiting cells keep their deadline.
+t_max_err kernel_timeout_set(t_kernel* x, void* attr, long argc, t_atom* argv) {
+    if (argc > 0 && argv) {
+        x->timeout = atom_getlong(argv);
+        // Null while kernel_new processes the object box arguments.
+        if (x->impl) {
+            x->impl->timeout.store(x->timeout);
+        }
+    }
+    return MAX_ERR_NONE;
+}
+
 // ---------------------------------------------------------------------------
 // kernel_bang / kernel_eval / kernel_info
 // ---------------------------------------------------------------------------
@@ -590,13 +653,13 @@ void kernel_info(t_kernel* x) {
         info["implementation"] = "max_kernel";
         info["implementation_version"] = MX_KERNEL_VERSION;
         info["language"] = "max";
-        info["running"] = (impl->kernel != nullptr);
+        info["running"] = impl->is_serving();
 
         object_post((t_object*)x, "=== Kernel Info ===");
         object_post((t_object*)x, "Implementation: max_kernel");
         object_post((t_object*)x, "Version: %s", MX_KERNEL_VERSION);
         object_post((t_object*)x, "Language: max");
-        object_post((t_object*)x, "Running: %s", impl->kernel ? "yes" : "no");
+        object_post((t_object*)x, "Running: %s", impl->is_serving() ? "yes" : "no");
 
         if (x->outlet_right) {
             t_atom atoms[2];
@@ -613,15 +676,10 @@ void kernel_info(t_kernel* x) {
 // ---------------------------------------------------------------------------
 // kernel_result -- reply from a Max patch to the cell that is executing
 // ---------------------------------------------------------------------------
-void kernel_result(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+static void send_result(t_kernel* x, long argc, t_atom* argv, int cell_id) {
     auto* impl = x->impl;
     if (!impl) {
         object_error((t_object*)x, "not initialized");
-        return;
-    }
-
-    if (argc < 1) {
-        object_error((t_object*)x, "result requires at least one argument");
         return;
     }
 
@@ -641,17 +699,17 @@ void kernel_result(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
         result.text = atoms_to_string((t_object*)x, argc, argv);
     }
 
-    queue_for_jupyter(x, std::move(result));
+    queue_for_jupyter(x, std::move(result), cell_id);
+}
 
-    if (x->debug) {
-        object_post((t_object*)x, "result queued");
-    }
+void kernel_result(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+    send_result(x, argc, argv, 0);
 }
 
 // ---------------------------------------------------------------------------
 // kernel_print -- stream output from Max to the connected client
 // ---------------------------------------------------------------------------
-void kernel_print(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+static void send_print(t_kernel* x, long argc, t_atom* argv, int cell_id) {
     auto* impl = x->impl;
     if (!impl) {
         object_error((t_object*)x, "not initialized");
@@ -678,13 +736,26 @@ void kernel_print(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
     out.stream_name = stream;
     out.text = atoms_to_string((t_object*)x, argc, argv, start);
 
+    if (cell_id != 0) {
+        queue_for_jupyter(x, std::move(out), cell_id);
+        return;
+    }
+
+    if (!require_running(x)) {
+        return;
+    }
+
     const int pending = impl->current_execution.load();
     if (pending != 0) {
-        out.execution_counter = pending;
+        out.cell_id = pending;
         impl->result_queue.push(std::move(out));
     } else {
         impl->async_queue.push(std::move(out));
     }
+}
+
+void kernel_print(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+    send_print(x, argc, argv, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -775,7 +846,7 @@ static nl::json atom_to_json(t_atom* a) {
     }
 }
 
-void kernel_dict(t_kernel* x, t_symbol* s) {
+static void send_dict(t_kernel* x, t_symbol* s, int cell_id) {
     auto* impl = x->impl;
     if (!impl) {
         object_error((t_object*)x, "not initialized");
@@ -801,64 +872,59 @@ void kernel_dict(t_kernel* x, t_symbol* s) {
 
     dictobj_release(dict);
 
-    queue_for_jupyter(x, std::move(result));
+    queue_for_jupyter(x, std::move(result), cell_id);
+}
 
-    if (x->debug) {
-        object_post((t_object*)x, "dict '%s' queued as JSON", s->s_name);
+void kernel_dict(t_kernel* x, t_symbol* s) {
+    send_dict(x, s, 0);
+}
+
+// ---------------------------------------------------------------------------
+// kernel_cell -- "cell <id> result|print|dict ...": reply to a named cell
+// ---------------------------------------------------------------------------
+void kernel_cell(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+    if (argc < 2 || atom_gettype(argv) != A_LONG || atom_getlong(argv) < 1
+        || atom_gettype(argv + 1) != A_SYM) {
+        object_error((t_object*)x, "usage: cell <id> result|print|dict <args...>");
+        return;
+    }
+
+    const int cell_id = static_cast<int>(atom_getlong(argv));
+    const std::string verb = atom_getsym(argv + 1)->s_name;
+    argc -= 2;
+    argv += 2;
+
+    if (verb == "result") {
+        send_result(x, argc, argv, cell_id);
+    } else if (verb == "print") {
+        send_print(x, argc, argv, cell_id);
+    } else if (verb == "dict" && argc > 0 && atom_gettype(argv) == A_SYM) {
+        send_dict(x, atom_getsym(argv), cell_id);
+    } else {
+        object_error((t_object*)x, "usage: cell <id> result|print|dict <args...>");
     }
 }
 
 // ---------------------------------------------------------------------------
-// kernel_install -- install Jupyter kernelspec
+// kernel_matches -- "matches <id> <start> <name...>": answer "code complete"
 // ---------------------------------------------------------------------------
-void kernel_install(t_kernel* x) {
-    const char* home = std::getenv("HOME");
-    if (!home) {
-        object_error((t_object*)x, "HOME not set");
+void kernel_matches(t_kernel* x, t_symbol* s, long argc, t_atom* argv) {
+    auto* impl = x->impl;
+    if (!impl) {
+        return;
+    }
+    if (argc < 2 || atom_gettype(argv) != A_LONG || atom_gettype(argv + 1) != A_LONG) {
+        object_error((t_object*)x, "usage: matches <id> <start> <names...>");
         return;
     }
 
-    const std::string dir =
-        std::string(home) + "/.local/share/jupyter/kernels/mx-kernel";
-
-    if (!mx::make_directories(dir)) {
-        object_error((t_object*)x, "failed to create kernelspec directory: %s",
-                     dir.c_str());
-        return;
+    mx::CompletionMessage answer;
+    answer.request_id = static_cast<int>(atom_getlong(argv));
+    answer.start = static_cast<int>(atom_getlong(argv + 1));
+    for (long i = 2; i < argc; i++) {
+        answer.matches.push_back(atoms_to_string((t_object*)x, i + 1, argv, i));
     }
-
-    // This kernelspec exists so the kernel is discoverable by name. It cannot
-    // launch a kernel -- a Max patch has to be running and started first --
-    // which the display name makes explicit.
-    nl::json spec;
-    spec["argv"] = nl::json::array({"echo", "Start the kernel from a Max patch, "
-                                            "then connect with --existing"});
-    spec["display_name"] = "Max/MSP (connect to a running patch)";
-    spec["language"] = "max";
-
-    const std::string filepath = dir + "/kernel.json";
-    std::ofstream file(filepath);
-    if (!file.is_open()) {
-        object_error((t_object*)x, "failed to write kernelspec");
-        return;
-    }
-
-    file << spec.dump(2);
-    file.close();
-
-    if (file.fail()) {
-        object_error((t_object*)x, "failed to write kernelspec");
-        return;
-    }
-
-    object_post((t_object*)x, "kernelspec installed at %s",
-                filepath.c_str());
-
-    if (x->outlet_right) {
-        t_atom a;
-        atom_setsym(&a, gensym(filepath.c_str()));
-        outlet_anything(x->outlet_right, gensym("installed"), 1, &a);
-    }
+    impl->completion_queue.push(std::move(answer));
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +932,7 @@ void kernel_install(t_kernel* x) {
 // ---------------------------------------------------------------------------
 void kernel_assist(t_kernel* x, void* b, long m, long a, char* s) {
     if (m == ASSIST_INLET) {
-        snprintf(s, 256, "Messages: start, stop, info, eval, result, print, dict, install");
+        snprintf(s, 256, "Messages: start, stop, info, eval, result, print, dict, cell, matches");
     } else {
         switch (a) {
         case 0:

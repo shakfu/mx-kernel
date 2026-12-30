@@ -20,12 +20,16 @@ namespace mx {
 // Forward declaration
 class max_interpreter;
 
+// Shortest text that reads back as the same double. Whole numbers have no
+// fractional part: 2.0 gives "2".
+std::string format_float(double value);
+
 // Pimpl struct holding all C++ objects. Allocated with operator new, so
 // Max's C allocator (object_alloc/sysmem_freeptr) never touches these.
 //
 // Lifetime note: the kernel thread is joined before the kernel is destroyed,
 // so this struct is freed normally. That depends on the local timed-poll patch
-// against xeus-zmq (patches/xeus-zmq-0003-*): without it the server loop never
+// against xeus-zmq (source/patches/xeus-zmq-0003-*): without it the server loop never
 // returns and the join would never complete.
 //
 // If the join does not finish within its deadline, shutdown falls back to
@@ -55,6 +59,8 @@ struct t_kernel_impl {
     ThreadSafeQueue<OutletMessage> outlet_queue;
     // Main thread -> kernel thread, replying to the cell currently executing.
     ThreadSafeQueue<ResultMessage> result_queue;
+    // Main thread -> kernel thread, answers to completion requests.
+    ThreadSafeQueue<CompletionMessage> completion_queue;
     // Main thread -> kernel thread, output not tied to any cell.
     ThreadSafeQueue<ResultMessage> async_queue;
 
@@ -66,9 +72,20 @@ struct t_kernel_impl {
     // a shutdown does not permanently disarm the object.
     std::atomic<bool> shutdown_requested{false};
 
-    // Execution counter of the cell currently waiting for a result, or 0 when
-    // no cell is waiting. Read by the main thread to stamp incoming results.
+    // Id of the cell currently waiting for a result, or 0 when no cell is
+    // waiting. Read by the main thread to stamp incoming results.
     std::atomic<int> current_execution{0};
+
+    // Source of cell ids. Not Jupyter's execution counter: that repeats for
+    // silent cells and restarts from 1 with the kernel.
+    std::atomic<int> last_cell_id{0};
+
+    // Queue a reply for a specific cell. Returns false, dropping the reply, if
+    // that cell is not the one waiting.
+    bool answer_cell(int cell_id, ResultMessage result);
+
+    // False before start, after stop, and once a client has requested shutdown.
+    bool is_serving() const;
 
     // Number of cells queued or in flight. Maintained by the interpreter on
     // the server thread; read by the main thread during shutdown, which waits

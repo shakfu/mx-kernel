@@ -201,6 +201,8 @@ std::string write_connection_file(const xeus::xconfiguration& config,
 
     connection_info["signature_scheme"] = config.m_signature_scheme;
     connection_info["key"] = config.m_key;
+    // Jupyter Server ignores external connection files without this key.
+    connection_info["kernel_name"] = "mx-kernel";
 
     const std::string payload = connection_info.dump(2);
 

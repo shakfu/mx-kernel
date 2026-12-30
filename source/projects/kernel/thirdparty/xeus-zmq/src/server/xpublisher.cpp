@@ -41,8 +41,8 @@ namespace xeus
     {
         xmessage_base_data data;
         data.m_header = xeus::make_header("iopub_welcome", "", "");
-        // LOCAL PATCH (mx-kernel) -- see patches/README.md and
-        // patches/xeus-zmq-0001-iopub-welcome-parent-header.patch
+        // LOCAL PATCH (mx-kernel) -- see source/patches/README.md and
+        // source/patches/xeus-zmq-0001-iopub-welcome-parent-header.patch
         //
         // nl::json default-constructs to null, not {}. Serialising null here
         // puts `null` on the wire for parent_header, and the Jupyter messaging

@@ -12,7 +12,7 @@
 set -eu
 
 PATCH_DIR=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(cd "$PATCH_DIR/.." && pwd)
+ROOT=$(cd "$PATCH_DIR/../.." && pwd)
 THIRDPARTY="$ROOT/source/projects/kernel/thirdparty"
 
 apply_one() {
@@ -49,6 +49,9 @@ apply_one "$PATCH_DIR/xeus-zmq-0002-cmake-policy-range.patch" \
           "$THIRDPARTY/xeus-zmq" || status=1
 
 apply_one "$PATCH_DIR/xeus-zmq-0003-timed-poll-and-idle-callback.patch" \
+          "$THIRDPARTY/xeus-zmq" || status=1
+
+apply_one "$PATCH_DIR/xeus-zmq-0004-commoncrypto-hmac.patch" \
           "$THIRDPARTY/xeus-zmq" || status=1
 
 apply_one "$PATCH_DIR/xeus-0002-cmake-policy-range.patch" \

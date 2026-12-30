@@ -32,7 +32,7 @@ namespace xeus
         using xserver::notify_internal_listener;
 
         // LOCAL PATCH (mx-kernel) -- idle callback and configurable poll
-        // timeout. See patches/README.md.
+        // timeout. See source/patches/README.md.
         //
         // An embedded kernel needs two things the blocking poll cannot give:
         // a chance to notice that stop() was requested, and a chance to do

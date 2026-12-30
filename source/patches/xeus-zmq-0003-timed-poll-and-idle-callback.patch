@@ -44,7 +44,7 @@ and that the destructor completes. Reverting the poll change to -1 makes those
 tests hang, which their watchdog reports as a failure.
 
 Applies to: xeus-zmq 3.1.1
-Upstream: not yet reported -- see patches/README.md
+Upstream: not yet reported -- see source/patches/README.md
 
 diff -ru a/include/xeus-zmq/xserver_zmq.hpp b/include/xeus-zmq/xserver_zmq.hpp
 --- a/include/xeus-zmq/xserver_zmq.hpp
@@ -62,7 +62,7 @@ diff -ru a/include/xeus-zmq/xserver_zmq.hpp b/include/xeus-zmq/xserver_zmq.hpp
          using xserver::notify_internal_listener;
  
 +        // LOCAL PATCH (mx-kernel) -- idle callback and configurable poll
-+        // timeout. See patches/README.md.
++        // timeout. See source/patches/README.md.
 +        //
 +        // An embedded kernel needs two things the blocking poll cannot give:
 +        // a chance to notice that stop() was requested, and a chance to do
@@ -107,7 +107,7 @@ diff -ru a/src/server/xserver_zmq.cpp b/src/server/xserver_zmq.cpp
      // API for inheriting classes //
      ////////////////////////////////
  
-+    // LOCAL PATCH (mx-kernel) -- see patches/README.md
++    // LOCAL PATCH (mx-kernel) -- see source/patches/README.md
 +    void xserver_zmq::set_idle_callback(idle_callback_type cb)
 +    {
 +        m_idle_callback = std::move(cb);
@@ -142,7 +142,7 @@ diff -ru a/src/server/xserver_zmq_default.cpp b/src/server/xserver_zmq_default.c
          publish(std::move(msg), channel::SHELL);
  
 +        // LOCAL PATCH (mx-kernel) -- poll with a timeout instead of blocking
-+        // forever. See patches/README.md.
++        // forever. See source/patches/README.md.
 +        //
 +        // With poll_channels(-1) this loop parks until a message arrives, so
 +        // after stop() it never re-tests is_stopped(), never reaches

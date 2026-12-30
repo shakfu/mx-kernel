@@ -17,8 +17,8 @@ define section
 	@echo "-------------------------------------------------------------------"
 endef
 
-.PHONY: all build rebuild clean setup update-submodules link connect test \
-        test-cpp test-js install-kernelspec patch-thirdparty
+.PHONY: all build release rebuild clean setup update-submodules link connect run test \
+        test-cpp test-js patch-thirdparty
 
 all: build
 
@@ -29,11 +29,20 @@ build:
 		cmake .. && \
 		cmake --build . --config Release
 
+# Universal build, packaged as dist/mx-kernel-<version>-macos.zip. Starts clean
+# so nothing from an earlier build ends up in the package.
+release:
+	$(call section,"building release package")
+	@rm -rf externals build-release
+	@cmake -S . -B build-release -DC74_BUILD_FAT=ON
+	@cmake --build build-release --config Release
+	@./script/package.sh build-release
+
 rebuild: clean build
 
 clean:
 	$(call section,"cleaning build output")
-	@rm -rf externals build build-test
+	@rm -rf externals build build-test build-release
 
 setup: update-submodules link
 	$(call section,"setup complete")
@@ -43,11 +52,11 @@ update-submodules:
 	@git submodule init && git submodule update
 
 # Re-apply the local patches carried against the vendored dependencies.
-# See patches/README.md -- the build does not depend on this, but refreshing
+# See source/patches/README.md -- the build does not depend on this, but refreshing
 # a vendored library does.
 patch-thirdparty:
 	$(call section,"applying thirdparty patches")
-	@./patches/apply.sh
+	@./source/patches/apply.sh
 
 test: test-cpp test-js
 
@@ -58,31 +67,32 @@ test-cpp:
 		cmake --build . --target kernel_tests --config Release && \
 		./source/projects/kernel/tests/kernel_tests
 
-# The calculator example's parser is plain ES5 and testable outside Max.
+# The interpreters in javascript/ are testable outside Max.
 # Skipped rather than failed when node is absent: it is not a build dependency.
 test-js:
 	$(call section,"running javascript tests")
 	@if command -v node >/dev/null 2>&1; then \
-		node javascript/tests/test_calc.js ; \
+		node javascript/tests/test_calc.js && \
+		node javascript/tests/test_kernel_repl.js ; \
 	else \
 		echo "node not found -- skipping javascript tests" ; \
 	fi
 
+# include_other_output: without it the console shows `print` output sent between
+# cells only after the next cell runs.
 connect:
 	@test -f "$(RUNTIME_DIR)/kernel-$(NAME).json" || \
 		{ echo "No connection file for '$(NAME)'."; \
 		  echo "Start a [kernel @name $(NAME)] object in Max first,"; \
 		  echo "or pass the right name: make connect NAME=<your-kernel-name>"; \
 		  exit 1; }
-	@uv run jupyter console --existing $(RUNTIME_DIR)/kernel-$(NAME).json
+	@uv run jupyter console --existing $(RUNTIME_DIR)/kernel-$(NAME).json \
+		--ZMQTerminalInteractiveShell.include_other_output=True
 
-install-kernelspec:
-	@mkdir -p $(HOME)/.local/share/jupyter/kernels/mx-kernel
-	@printf '{"argv":["echo","Start the kernel from a Max patch, then connect with --existing"],"display_name":"Max/MSP (connect to a running patch)","language":"max"}' \
-		> $(HOME)/.local/share/jupyter/kernels/mx-kernel/kernel.json
-	@echo "Kernelspec installed at $(HOME)/.local/share/jupyter/kernels/mx-kernel/kernel.json"
-	@echo "Note: this only makes the kernel discoverable by name. It cannot launch"
-	@echo "a kernel -- start one from a Max patch and connect with --existing."
+# Send a file to a running kernel as one cell.
+run:
+	@test -n "$(FILE)" || { echo "usage: make run NAME=<kernel-name> FILE=<file>"; exit 1; }
+	@uv run jupyter run --existing $(RUNTIME_DIR)/kernel-$(NAME).json "$(FILE)"
 
 link:
 	$(call section,"symlink to Max 'Packages' Directories")

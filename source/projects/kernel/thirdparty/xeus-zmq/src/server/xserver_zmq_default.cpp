@@ -26,7 +26,7 @@ namespace xeus
         publish(std::move(msg), channel::SHELL);
 
         // LOCAL PATCH (mx-kernel) -- poll with a timeout instead of blocking
-        // forever. See patches/README.md.
+        // forever. See source/patches/README.md.
         //
         // With poll_channels(-1) this loop parks until a message arrives, so
         // after stop() it never re-tests is_stopped(), never reaches
