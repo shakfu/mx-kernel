@@ -9,7 +9,7 @@ on:
 jobs:
   unit-tests:
     name: unit tests (macOS)
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v7
@@ -27,7 +27,7 @@ jobs:
 
   build-external:
     name: build external (macOS)
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v7

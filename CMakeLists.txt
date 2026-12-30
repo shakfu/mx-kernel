@@ -87,7 +87,7 @@ endforeach ()
 # annotated unavailable below that: std::optional::value() needs 10.13 and
 # std::filesystem needs 10.15. Recent Apple toolchains have dropped some of
 # those annotations, so a new Xcode builds 10.11 happily while an older one
-# (Xcode 15.4, as on GitHub's macos-14 runners) fails outright.
+# (such as Xcode 15.4) fails outright.
 #
 # Set it after the subdirectories are added, so this wins over the SDK's FORCE;
 # CMake reads the cache at generate time, so every target picks it up.
