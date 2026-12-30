@@ -54,7 +54,10 @@ After an upgrade from 0.2.0 or earlier, run `make rebuild` once.
 
 ## Use
 
-1. Open `patchers/kernel-v8.maxpat` and click `start`.
+1. Open `patchers/kernel-v8.maxpat` and click `start`. The Max console shows the connection file.
+
+   ![kernel-v8.maxpat after start, with the connection file in the Max console](media/1-v8-start.png)
+
 2. In a terminal, connect:
 
    ```sh
@@ -62,6 +65,16 @@ After an upgrade from 0.2.0 or earlier, run `make rebuild` once.
    ```
 
 3. Type a cell. Tab completes variables, object members and attribute names.
+
+   ```js
+   osc = p.newdefault(450, 300, 'cycle~', 440)
+   ```
+
+   ![Jupyter console after running the cell, with Tab completions for osc](media/2-jupyter-terminal.png)
+
+   The new `cycle~ 440` object appears in the patch:
+
+   ![kernel-v8.maxpat with the new cycle~ 440 object on the right](media/3-v8-end.png)
 
 `NAME` is the object's `@name`. Without the repository, connect with:
 

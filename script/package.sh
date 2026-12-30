@@ -37,7 +37,7 @@ rm -rf "$STAGE" "$ZIP"
 mkdir -p "$STAGE/externals" "$STAGE/javascript" "$STAGE/licenses"
 
 ditto externals/kernel.mxo "$STAGE/externals/kernel.mxo"
-cp -R help patchers examples "$STAGE/"
+cp -R help patchers examples media "$STAGE/"
 cp javascript/*.js "$STAGE/javascript/"
 sed 's#source/projects/kernel/README.md#REFERENCE.md#g' README.md > "$STAGE/README.md"
 cp package-info.json CHANGELOG.md LICENSE "$STAGE/"
